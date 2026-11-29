@@ -1,8 +1,13 @@
 # pq-rerand
 
+[![Crates.io](https://img.shields.io/crates/v/pq-rerand.svg)](https://crates.io/crates/pq-rerand)
+[![Docs.rs](https://docs.rs/pq-rerand/badge.svg)](https://docs.rs/pq-rerand)
+[![CI](https://github.com/massalabs/pq-rerand/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/massalabs/pq-rerand/actions/workflows/ci.yml?query=branch%3Amain)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/massalabs/pq-rerand/blob/main/LICENSE)
+
 An efficient, large-block, post-quantum publicly re-randomizable encryption scheme based on Ring-LWE.
 
-This repository is the reference implementation of the scheme published in the *Journal of Cryptographic Engineering*:
+Reference Rust implementation of the scheme published in the *Journal of Cryptographic Engineering*:
 
 > Vodenicarevic, D., Fleiser, A., Seznec, P. et al. **Two-limb CRT Ring-LWE encryption with exact decryption and public re-randomization.** *J Cryptogr Eng* 16, 13 (2026). [https://link.springer.com/article/10.1007/s13389-026-00401-2](https://link.springer.com/article/10.1007/s13389-026-00401-2)
 
@@ -18,28 +23,17 @@ This construction is engineered around a **two-limb CRT modulus** `q = t · q₂
 - **Public re-randomization** via `ct' = ct + Enc(pk, 0)` with narrow Gaussian noise
 - **Computational unlinkability** (IND\$) under the Decision Ring-LWE assumption
 - **Large plaintext blocks**: ~15.5 KiB per ciphertext slot, ~15.5 MiB per batch of 1024 slots
-- **Simple 32-bit NTT** implementation (both CRT primes < 2³², all intermediate products fit in u64)
+- **Simple 32-bit NTT** implementation (both CRT primes < 2³², all intermediate products fit in `u64`)
 
-## Security & side-channel posture
+## Quick start
 
-**This implementation has not yet been externally audited.** It is written to production-quality standards and is intended to be audit-ready:
+Add `pq-rerand` to your project (requires Rust 1.88 or later):
 
-- The base-width Gaussian sampler (keygen, base encryption, re-randomization) is a **constant-time CDT** discrete-Gaussian sampler (fixed-length branchless table scan). Its table is a constant: every nonzero magnitude has its probability in the discrete Gaussian rounded to the 63 bits of the uniform draw, and zero has the rest. The sampled distribution is within statistical distance 2^-60.96 of the discrete Gaussian and is the same on every platform; `tools/lean/cdt_table.lean` rebuilds the table in Lean 4, compares it with the Rust constant and bounds that distance.
-- The flood-width sampler adds up eight samples of a second table, as the digits of a number in base 4, in **constant time and without floating point** (no rejection loop, no branch or memory address that depends on the data). No value is more likely than under the discrete Gaussian by a factor above 1 + 6.5e-8, and values far in the tail are less likely; a unit test computes the exact distribution of a sample from the table.
-- The NTT / modular-arithmetic layer — including the secret-dependent decryption path (center-lift and final reduction) — is **branchless and division-free by construction**: control flow and memory-access patterns are independent of operand values.
-- All RNG inputs are bounded by `rand_core::CryptoRng`, enforcing a CSPRNG at the type level (the bound cannot tell how the generator was seeded: seed it from the operating system). The samplers read the generator in a fixed, documented order, so a key pair derived from a seeded generator is the same on every platform. The library is `#![forbid(unsafe_code)]`.
-- Secret keys, plaintexts and transient secrets (encryption and re-randomization randomness, decryption intermediates) are held in heap storage that is zeroized on drop and are computed there in place: these arrays are not moved or returned through the stack. The per-slot generators of the batch layer are zeroized too, and the part of the stack that a generator worked on is wiped after each sampling call. Keys and ciphertexts keep their limbs on the heap, so in release builds no operation needs more than 16 KiB of stack, and a full batch runs on worker stacks of 256 KiB. These measures are best effort: a compiler may still spill individual values, and CPU registers keep parts of the last arrays they processed.
-- A TVLA/dudect-style fixed-vs-random timing-leakage harness (`cargo run --release --example leakage`) measures both samplers, key generation, encryption, re-randomization, decryption and secret-key parsing over their secret inputs (generator stream, secret key) as well as over plaintexts and ciphertexts, and the two causes of a failed decryption against each other, drawing the class of each measurement at random and reading the same memory whatever the class. On the machine of the benchmarks below, in portable and native builds (eight runs of 10,000 to 200,000 measurements per test), no sampler and no operation is flagged: the largest |t| is 3.0 against a threshold of 4.5, while a control with one data-dependent branch per coefficient gives |t| above 2700.
-- A secret-taint harness (`examples/ctgrind.rs`, run under Valgrind) marks the secrets as undefined and checks that no conditional branch and no memory address depends on them, in the samplers and in every operation; only the final verdict of `SecretKey::from_bytes`, and of a decryption once its payload was accepted, may. A decryption that fails causes no report, whether the slot held no payload or the application rejected it. It runs in CI on x86-64 (baseline and x86-64-v3 builds), 32-bit x86 and aarch64. It cannot run under emulation, nor on a build that uses AVX-512: on 32-bit ARM, CI checks instead that the compiled crate calls no rounding, conversion or division routine of the run-time libraries, that it contains no floating-point arithmetic, comparison or conversion instruction, and that the flood sampler calls no library routine but `memset`. The 32-bit ARM and Android builds were otherwise checked by reading their assembly.
-- A memory-residue scan (`examples/residue.rs`) runs the operations on known secrets, drops everything, and searches the heap and the stacks of all threads of the process for the keys and the output of the generators, for the secrets in the forms in which the library holds them (keys, errors, encryption randomness and plaintexts, as sampled, reduced or transformed) and for what it computes from them on the way to its results (products with public values, the encryption of zero that a message is added to or that a re-randomization adds, the noisy plaintext of a decryption). Freed memory is not reused and every operation runs on threads of its own, so nothing is overwritten before the search. It runs in CI on x86-64 (baseline and x86-64-v3 builds), aarch64, 32-bit ARM and 32-bit x86.
+```bash
+cargo add pq-rerand
+```
 
-These properties hold for optimized builds without overflow checks (the release profile): debug builds branch on secret values and must not process real keys. They are properties of a build, not of the source alone, and on x86 of the CPU as well (the generator selects its code at run time; CI also runs the memory scan emulating a CPU without AVX2): repeat the taint check and the memory scan, like the timing assessment, on every target platform.
-
-Branchless source plus one leakage run is not a substitute for microarchitectural verification: production deployments should repeat the timing-leakage assessment on their target platform (desktop and mobile) and an external audit is recommended before production use.
-
-## Using it safely
-
-The interface is key generation, encryption, re-randomization and decryption of a slot (a payload of 15,872 bytes), the same on a batch of slots in parallel (`encrypt_batch`, `rerandomize_batch`, `decrypt_batch`), and `to_bytes` / `from_bytes` on `SecretKey`, `PublicKey` and `CiphertextSlot`:
+The API covers key generation, encryption, re-randomization and decryption of a slot (a payload of 15,872 bytes), parallel batch variants (`encrypt_batch`, `rerandomize_batch`, `decrypt_batch`), and `to_bytes` / `from_bytes` serialization on `SecretKey`, `PublicKey` and `CiphertextSlot`:
 
 ```rust
 use pq_rerand::{decrypt_slot, encrypt_slot, keygen, rerandomize_slot, Flooding};
@@ -50,6 +44,8 @@ let ct = rerandomize_slot(&mut rng, &pk, &ct);    // anyone, with the public key
 let message = decrypt_slot(&sk, &ct, aead_open);  // `None` for every failure
 ```
 
+### Using it safely
+
 The RLWE layer is malleable by design (that is what makes public re-randomization possible) and only CPA-secure. An application must:
 
 - **Authenticate the payload**: encrypt an AEAD ciphertext. Decryption takes the function that authenticates the payload (`aead_open` above) and returns nothing but what that function returns. It must return `None` unless the payload authenticates, in a time that does not depend on the payload, and must authenticate every byte it is given.
@@ -57,9 +53,9 @@ The RLWE layer is malleable by design (that is what makes public re-randomizatio
 - **Treat unauthenticated decryption output as key material**: a crafted ciphertext can decrypt to a function of the secret key. The payload only exists in zeroizing storage for the duration of the call, and the function that authenticates it may work in that buffer, as an AEAD that decrypts in place does: it must not log or return any of the payload unless it authenticates, and must leave no copy of it behind.
 - **Count failed decryptions per key** and rotate the key after a small number of them.
 - **Authenticate public keys**, including those only used to re-randomize: whoever replaces a public key can read what is encrypted under it and link what is re-randomized under it. `PublicKey::verify_against` checks a stored public key against its secret key.
-- **Track the re-randomization budget** (below): the library cannot count re-randomizations.
+- **Track the re-randomization budget** ([below](#re-randomization-budget)): the library cannot count re-randomizations.
 
-Any party handling a ciphertext can also add an offset to it that stays below the decryption threshold: the plaintext still decrypts, later re-randomizations do not remove the offset and the secret-key holder can read it. Unlinkability holds against observers without the secret key; a relay colluding with the recipient can mark a ciphertext unless every hop proves that it added a well-formed encryption of zero. The crate documentation states these requirements in full.
+Any party handling a ciphertext can also add an offset to it that stays below the decryption threshold: the plaintext still decrypts, later re-randomizations do not remove the offset and the secret-key holder can read it. Unlinkability holds against observers without the secret key; a relay colluding with the recipient can mark a ciphertext unless every hop proves that it added a well-formed encryption of zero. The [crate documentation](https://docs.rs/pq-rerand) states these requirements in full.
 
 ## Parameters
 
@@ -72,7 +68,7 @@ Any party handling a ciphertext can also add an offset to it that stays below th
 | σ | 3.2 | Narrow discrete Gaussian width |
 | σ_flood | ≈ 93,733 | Optional flooding Gaussian width (σ·√κ_f) |
 | Plaintext/slot | 15,872 bytes (≈ 15.5 KiB) | 4096 coefficients × 31 bits |
-| Ciphertext/slot | 65,536 bytes (64 KiB) | 4 × 4096 × 4 bytes (u32 arrays) |
+| Ciphertext/slot | 65,536 bytes (64 KiB) | 4 × 4096 × 4 bytes (`u32` arrays) |
 | Batch (1024 slots) | ~15.5 MiB plaintext / 64 MiB ciphertext | |
 
 ## Security
@@ -91,7 +87,7 @@ With a per-batch failure probability of 2⁻¹⁰⁶ and B = 1024 slots:
 
 The count is deliberately absent from the ciphertext, so nothing in the library tracks or enforces this budget: the application keeps an upper bound on it (for example age times maximum rate) and refreshes a ciphertext, by decrypting and encrypting it again, before the limit (`params::K_MAX_RERAND`). Flooding hides the number of re-randomizations from the secret-key holder only while that number is small next to `kappa_f` and the holder sees a single version of the ciphertext.
 
-## Benchmark results
+## Benchmarks
 
 Measured on AMD Ryzen 7 260 (8C/16T, Zen 4, 3.8 GHz base / 5.0 GHz boost), 32 GiB DDR5, Linux 7.0, rustc 1.100.0, `--release` with `RUSTFLAGS="-C target-cpu=native"` (auto-vectorized; no hand-written SIMD intrinsics). Criterion medians.
 
@@ -108,7 +104,7 @@ Encryption and decryption include the encoding and the decoding of the payload. 
 
 Versus the original reference implementation at the same fixed frequency (encrypt 3.24 ms, re-randomize 1.62 ms, decrypt 1.47 ms), the optimized arithmetic (Barrett reduction, Shoup-multiply butterflies with precomputed bit-reversed twiddles, folded flooding, cached key NTT) is **5.3 to 8.6 times faster** single-threaded; rayon batch operations add a further factor of about 7 across 16 hardware threads. A full 15.5 MiB batch (1024 slots) re-randomizes in 0.045 s and decrypts in 0.023 s on 16 threads.
 
-Reproduce with:
+Reproduce from `rust_implem/` with:
 
 ```bash
 sudo cpupower frequency-set -g performance
@@ -118,13 +114,73 @@ RUSTFLAGS="-C target-cpu=native" cargo run --release --example timings
 RUSTFLAGS="-C target-cpu=native" cargo run --release --example leakage
 ```
 
+## Side-channel posture
+
+- **Constant-time CDT base sampler** (keygen, base encryption, re-randomization): fixed-length branchless table scan. Its table is a constant where every nonzero magnitude has its discrete-Gaussian probability rounded to the 63 bits of the uniform draw and zero has the rest, giving statistical distance 2⁻⁶⁰·⁹⁶ from the discrete Gaussian across all platforms; `tools/lean/cdt_table.lean` rebuilds the table in Lean 4, compares it with the Rust constant and bounds that distance.
+- **Constant-time integer flood sampler**: adds eight samples from a second table as base-4 digits, with no rejection loop, no data-dependent branch or memory access and no floating point. No value is more likely than under the discrete Gaussian by a factor above 1 + 6.5×10⁻⁸, and values far in the tail are less likely; a unit test computes the exact distribution of a sample from the table.
+- **Branchless, division-free NTT and decryption**: modular arithmetic, center-lift and final reduction have control flow and memory-access patterns independent of operand values.
+- **CSPRNG enforcement and safe Rust**: all RNG inputs are bounded by `rand_core::CryptoRng` (seed the generator from the operating system), the samplers read the generator in a fixed, documented order for cross-platform determinism, and the library is `#![forbid(unsafe_code)]`.
+- **Zeroized heap storage and bounded stacks**: secret keys, plaintexts and transient secrets (encryption and re-randomization randomness, decryption intermediates) are computed in place in heap storage that is zeroized on drop, never moved or returned through the stack. Per-slot batch generators are zeroized too, and the stack space used by generators is wiped after each sampling call. Keys and ciphertexts keep their limbs on the heap, so in release builds no operation needs more than 16 KiB of stack and a full batch runs on 256 KiB worker stacks. These measures are best effort: a compiler may still spill individual values, and CPU registers keep parts of the last arrays they processed.
+- **Timing-leakage harness** (`cargo run --release --example leakage`): TVLA/dudect-style fixed-vs-random harness measuring both samplers, key generation, encryption, re-randomization, decryption, secret-key parsing, and the two causes of a failed decryption against each other, with randomized class order and matched memory access. On the benchmark machine above, in portable and native builds (eight runs of 10,000 to 200,000 measurements per test), no sampler or operation is flagged: max |t| is 3.0 against a threshold of 4.5, while a control with one data-dependent branch per coefficient gives |t| above 2700.
+- **Secret-taint harness** (`examples/ctgrind.rs`, under Valgrind): marks secrets as undefined and checks that no conditional branch or memory address depends on them, except for the final verdict of `SecretKey::from_bytes` and of a decryption whose payload was accepted (a failed decryption produces no report whether the slot held no payload or the application rejected it). Runs in CI on x86-64 (baseline and `x86-64-v3`), 32-bit x86 and aarch64. On 32-bit ARM, where Valgrind cannot run under emulation, CI checks instead that the compiled crate calls no rounding, conversion or division runtime helper, contains no floating-point arithmetic, comparison or conversion instruction, and that the flood sampler calls no library routine other than `memset`. 32-bit ARM and Android builds were also checked by inspecting their assembly.
+- **Memory-residue scan** (`examples/residue.rs`): runs all operations on known secrets, drops everything, and scans the heap and all thread stacks for keys, generator outputs, secrets in sampled/reduced/transformed form and intermediates (products with public values, added encryptions of zero, noisy plaintexts) without reusing freed memory. Runs in CI on x86-64 (baseline, `x86-64-v3`, and emulated non-AVX2), aarch64, 32-bit ARM and 32-bit x86.
+
+These properties hold for optimized builds without overflow checks (the release profile): debug builds branch on secret values and must not process real keys. Because constant-time behavior and residue clearing are properties of the compiled binary and target CPU rather than the source alone, production deployments should repeat the timing, taint and memory assessments on their target platform (desktop and mobile).
+
+### Audit
+
+[Symbolic Software](https://symbolic.software) audited `rust_implem/src` at commit [`8bf8879`](https://github.com/massalabs/pq-rerand/commit/8bf8879d51b0d9e616109251cd2cdb1002a84767) against the published article in November 2026 ([report, MASSA-01 v1.0](https://github.com/massalabs/pq-rerand/blob/main/audit/massa-01-version-1.0.pdf)). Of 27 findings (2 High, 2 Medium, 11 Low, 12 Info), 26 were fixed in pull requests [#11](https://github.com/massalabs/pq-rerand/pull/11)–[#16](https://github.com/massalabs/pq-rerand/pull/16), reviewed before merge (matching `main` at [`6308f81`](https://github.com/massalabs/pq-rerand/commit/6308f81520b99764d0c11b25c5ef12ac10f57c4c); later changes are outside the audit). Finding F11 (High) stays open by nature because hiding decryption outcomes is an application responsibility (see [Using it safely](#using-it-safely)). The audit did not review the paper's proofs in full (raising five points in Chapter 5) or any downstream application, and its timing and memory measurements ran on a single Apple M4.
+
+## How it works
+
+1. **KeyGen**: sample secret `s` and error `e` from a narrow Gaussian; compute `b = a·s + e` in both CRT limbs.
+2. **Encrypt**: sample randomness `(r, e₁, e₂)`, compute `c₁ = a·r + e₁` and `c₀ = b·r + e₂ + Δ_t·M` (t-limb) / `c₀ = b·r + e₂` (q₂-limb). Optionally add a one-time flooding encryption of zero.
+3. **ReRand**: sample fresh `(r', e₁', e₂')` and add `Enc(pk, 0)` to the ciphertext.
+4. **Decrypt**: compute `v = c₀ - c₁·s` in each limb. The q₂-limb `v_{q₂}` is pure noise (since `Δ·M ≡ 0 mod q₂`). Center-lift to recover the signed noise `ν`, then recover `M = (v_t - ν) · Δ_t⁻¹ mod t`.
+
+## Building and testing
+
+```bash
+cd rust_implem
+cargo build --release    # portable build
+cargo test               # debug build: arithmetic overflow is checked
+cargo test --release
+cargo clippy --all-targets -- -D warnings
+RUSTFLAGS="-C target-cpu=native" cargo bench   # benchmarks with host SIMD
+cargo build --release --example ctgrind && valgrind target/release/examples/ctgrind   # secret-taint check
+cargo run --release --example residue          # memory-residue scan (Linux)
+```
+
+Rust 1.88 or later is required. The crate is portable across desktop and mobile targets (pure safe Rust, no architecture-specific intrinsics in the library): the test suite, including its known-answer vectors, gives the same results on x86-64, aarch64, 32-bit ARM and 32-bit x86, and the library also builds for Android, iOS and WebAssembly targets.
+
+## Analysis tools
+
+```bash
+# Generate publication figures (outputs to paper/figures/)
+# Idealized model: it samples rounded Gaussians with NumPy, not with this crate.
+pip install numpy matplotlib scipy
+python3 tools/make_figures.py
+
+# Quick security check (pure Python, no dependencies)
+python3 tools/security_estimate.py
+
+# Full lattice-estimator analysis (requires SageMath + lattice-estimator)
+sage tools/lattice_estimate_sage.py
+
+# Rebuild the table of the base sampler, compare it with the Rust constant and
+# bound its distance from the discrete Gaussian (requires Lean 4 through elan)
+(cd tools/lean && lean ./cdt_table.lean)
+```
+
 ## Repository structure
 
 ```
 pq-rerand/
-├── .github/workflows/ci.yml   # Tests (x86-64, aarch64, 32-bit ARM and x86), minimum Rust version, target builds, taint, residue and sampler-table checks
-├── rust_implem/               # Rust implementation (~800 LOC of library code, plus tests)
+├── .github/workflows/ci.yml   # Tests (x86-64, aarch64, 32-bit ARM and x86), MSRV, target builds, taint, residue and sampler-table checks
+├── audit/                     # Audit report (Symbolic Software, November 2026)
+├── rust_implem/               # Rust crate (pq-rerand)
 │   ├── Cargo.toml
+│   ├── LICENSE
 │   ├── src/
 │   │   ├── lib.rs             # Crate root (public interface, forbid(unsafe_code), security notes)
 │   │   ├── params.rs          # Scheme parameters and constants
@@ -147,7 +203,7 @@ pq-rerand/
 │   │   └── timings.rs         # Standalone timing harness (single + batch, 1/N threads)
 │   └── tests/
 │       └── correctness.rs     # Integration tests
-├── tools/                     # Analysis scripts and figures
+├── tools/                     # Analysis scripts and Lean 4 CDT verification
 │   ├── make_figures.py        # Generate publication figures (requires numpy, matplotlib, scipy)
 │   ├── security_estimate.py   # HE Standard v1.1 security cross-check (pure Python)
 │   ├── lattice_estimate_sage.py  # Lattice-estimator script (requires SageMath)
@@ -158,47 +214,6 @@ pq-rerand/
 ├── LICENSE                    # MIT
 └── README.md
 ```
-
-## Building and testing
-
-```bash
-cd rust_implem
-cargo build --release    # portable build
-cargo test               # debug build: arithmetic overflow is checked
-cargo test --release
-cargo clippy --all-targets -- -D warnings
-RUSTFLAGS="-C target-cpu=native" cargo bench   # benchmarks with host SIMD
-cargo build --release --example ctgrind && valgrind target/release/examples/ctgrind   # secret-taint check
-cargo run --release --example residue          # memory-residue scan (Linux)
-```
-
-Rust 1.88 or later is required. The crate is portable across desktop and mobile targets (pure safe Rust, no architecture-specific intrinsics in the library): the test suite, including its known-answer vectors, gives the same results on x86-64, aarch64, 32-bit ARM and 32-bit x86, and the library also builds for Android, iOS and WebAssembly targets.
-
-## Running the analysis tools
-
-```bash
-# Generate publication figures (outputs to paper/figures/)
-# Idealized model: it samples rounded Gaussians with NumPy, not with this crate.
-pip install numpy matplotlib scipy
-python3 tools/make_figures.py
-
-# Quick security check (pure Python, no dependencies)
-python3 tools/security_estimate.py
-
-# Full lattice-estimator analysis (requires SageMath + lattice-estimator)
-sage tools/lattice_estimate_sage.py
-
-# Rebuild the table of the base sampler, compare it with the Rust constant and
-# bound its distance from the discrete Gaussian (requires Lean 4 through elan)
-(cd tools/lean && lean ./cdt_table.lean)
-```
-
-## How it works
-
-1. **KeyGen**: sample secret `s` and error `e` from a narrow Gaussian; compute `b = a·s + e` in both CRT limbs.
-2. **Encrypt**: sample randomness `(r, e₁, e₂)`, compute `c₁ = a·r + e₁` and `c₀ = b·r + e₂ + Δ_t·M` (t-limb) / `c₀ = b·r + e₂` (q₂-limb). Optionally add a one-time flooding encryption of zero.
-3. **ReRand**: sample fresh `(r', e₁', e₂')` and add `Enc(pk, 0)` to the ciphertext.
-4. **Decrypt**: compute `v = c₀ - c₁·s` in each limb. The q₂-limb `v_{q₂}` is pure noise (since `Δ·M ≡ 0 mod q₂`). Center-lift to recover the signed noise `ν`, then recover `M = (v_t - ν) · Δ_t⁻¹ mod t`.
 
 ## Citing this work
 
@@ -225,5 +240,4 @@ If you use this work, please cite:
 
 ## License
 
-This repository is released under the [MIT License](LICENSE).
-
+This project is released under the [MIT License](https://github.com/massalabs/pq-rerand/blob/main/LICENSE).
