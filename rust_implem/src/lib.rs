@@ -1,4 +1,5 @@
-//! Post-quantum re-randomizable encryption (BFV/LPR + CRT noise-limb trick).
+//! Post-quantum publicly re-randomizable encryption based on two-limb CRT
+//! Ring-LWE with exact decryption.
 //!
 //! The interface is [`fn@keygen`], [`encrypt_slot`], [`rerandomize_slot`] and
 //! [`decrypt_slot`], their versions for a batch of slots ([`encrypt_batch`],
@@ -34,9 +35,6 @@
 //! ```
 //!
 //! # Security and side-channel posture
-//!
-//! This crate is written to be production-quality but has **not yet been
-//! externally audited**. Its side-channel posture:
 //!
 //! * The base-width Gaussian sampler (keygen / base encryption /
 //!   re-randomization) is a constant-time CDT sampler.
@@ -75,11 +73,15 @@
 //! memory scan (`examples/residue.rs`) searches the heap and the stacks of all
 //! threads for secrets after their use.
 //!
-//! Note that branchless source plus one leakage run is not a substitute for
+//! An independent implementation audit by Symbolic Software (November 2026,
+//! [report]) reported 27 findings, of which 26 are fixed; the remaining finding
+//! (F11) is the application-level requirement to hide decryption outcomes (see
+//! [Requirements on applications](#requirements-on-applications)). Note that
+//! branchless source plus one leakage run is not a substitute for
 //! microarchitectural verification: compilers may in principle reintroduce
-//! branches, so deployments should repeat these assessments on the
-//! target platform (desktop and mobile), and an external audit is recommended
-//! before production use.
+//! branches, and the audit measured timing and memory on a single machine, so
+//! deployments should repeat these assessments on the target platform (desktop
+//! and mobile).
 //!
 //! # Requirements on applications
 //!
@@ -130,6 +132,8 @@
 //! Unlinkability holds against observers without the secret key. Where relays
 //! must not be able to mark ciphertexts, each hop has to prove that it added a
 //! well-formed encryption of zero.
+//!
+//! [report]: https://github.com/massalabs/pq-rerand/blob/main/audit/massa-01-version-1.0.pdf
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

@@ -3,10 +3,12 @@ name = "pq-rerand"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Post-quantum publicly re-randomizable encryption (BFV/LPR + CRT noise-limb trick). Constant-time by construction; not yet externally audited."
+description = "Post-quantum publicly re-randomizable encryption based on two-limb CRT Ring-LWE with exact decryption."
 license = "MIT"
+readme = "../README.md"
 repository = "https://github.com/massalabs/pq-rerand"
-keywords = ["post-quantum", "ring-lwe", "re-randomization", "encryption"]
+documentation = "https://docs.rs/pq-rerand"
+keywords = ["post-quantum", "ring-lwe", "lattice", "re-randomization", "encryption"]
 categories = ["cryptography"]
 
 [dependencies]
