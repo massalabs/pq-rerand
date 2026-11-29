@@ -1,6 +1,6 @@
 [package]
 name = "pq-rerand"
-version = "0.3.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Post-quantum publicly re-randomizable encryption based on two-limb CRT Ring-LWE with exact decryption."
